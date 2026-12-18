@@ -90,9 +90,9 @@ fun CalendarScreen(
         when (state.calendarView) {
             CalendarViewMode.MONTHLY -> DateTimeUtils.formatMonthYear(cursorCal)
             CalendarViewMode.WEEKLY -> {
-                val mon = DateTimeUtils.getMondayOfWeek(cursorCal, 0)
-                val sun = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
-                "${DateTimeUtils.formatShortMonthDay(mon)} – ${DateTimeUtils.formatShortMonthDay(sun)}, ${sun.get(Calendar.YEAR)}"
+                val sun = DateTimeUtils.getSundayOfWeek(cursorCal, 0)
+                val sat = (sun.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
+                "${DateTimeUtils.formatShortMonthDay(sun)} – ${DateTimeUtils.formatShortMonthDay(sat)}, ${sat.get(Calendar.YEAR)}"
             }
             CalendarViewMode.DAILY -> DateTimeUtils.formatLongDate(selectedDate)
         }
@@ -491,11 +491,11 @@ private fun MonthlyGrid(
     onSelectDate: (String) -> Unit
 ) {
     val p = LocalStudyPalette.current
-    val headers = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val headers = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
     val y = cursorCal.get(Calendar.YEAR)
     val m = cursorCal.get(Calendar.MONTH)
     val firstDay = Calendar.getInstance().apply { set(y, m, 1, 0, 0, 0) }
-    val startOffset = (firstDay.get(Calendar.DAY_OF_WEEK) + 5) % 7 // Mon=0
+    val startOffset = firstDay.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY // Sun=0
     val daysInMonth = firstDay.getActualMaximum(Calendar.DAY_OF_MONTH)
     val goalSec = max(1800L, state.settings.dailyGoalMin * 60L).toFloat()
 
@@ -615,7 +615,7 @@ private fun WeeklyColumns(
     onSelectDate: (String) -> Unit
 ) {
     val p = LocalStudyPalette.current
-    val monday = DateTimeUtils.getMondayOfWeek(cursorCal, 0)
+    val sunday = DateTimeUtils.getSundayOfWeek(cursorCal, 0)
     val goalSec = max(1800L, state.settings.dailyGoalMin * 60L).toFloat()
 
     Row(
@@ -625,7 +625,7 @@ private fun WeeklyColumns(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         for (i in 0 until 7) {
-            val c = (monday.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, i) }
+            val c = (sunday.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, i) }
             val key = DateTimeUtils.formatDateKey(c)
             val isSel = key == selectedDate
             val isToday = key == todayKey

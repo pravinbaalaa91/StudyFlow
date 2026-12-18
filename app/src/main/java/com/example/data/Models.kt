@@ -167,6 +167,17 @@ object DateTimeUtils {
         return c
     }
 
+    fun getSundayOfWeek(ref: Calendar = Calendar.getInstance(), weekOffset: Int = 0): Calendar {
+        val c = Calendar.getInstance().apply {
+            set(ref.get(Calendar.YEAR), ref.get(Calendar.MONTH), ref.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        // Calendar.SUNDAY=1 .. Calendar.SATURDAY=7 -> diffToSun: Sun=0, Mon=1 .. Sat=6
+        val diffToSun = c.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY
+        c.add(Calendar.DAY_OF_MONTH, -diffToSun + weekOffset * 7)
+        return c
+    }
+
     fun formatClockHMS(totalSec: Long): String {
         val sec = totalSec.coerceAtLeast(0L)
         val h = sec / 3600L

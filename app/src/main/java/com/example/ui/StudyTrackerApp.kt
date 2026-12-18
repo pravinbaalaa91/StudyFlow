@@ -1,7 +1,5 @@
 package com.example.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -114,15 +112,12 @@ fun StudyTrackerApp(viewModel: StudyViewModel) {
 
         val mainContent: @Composable (Modifier) -> Unit = { mod ->
             Box(modifier = mod, contentAlignment = Alignment.TopCenter) {
-                Crossfade(
-                    targetState = state.activeTab,
-                    animationSpec = tween(180),
-                    label = "tabFade",
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 680.dp)
-                ) { tab ->
-                    when (tab) {
+                ) {
+                    when (state.activeTab) {
                         AppTab.TIMER -> TimerScreen(
                             state = state,
                             onToggleTimer = viewModel::toggleTimer,
