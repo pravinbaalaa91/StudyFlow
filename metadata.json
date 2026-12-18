@@ -1,0 +1,6 @@
+{
+  "name": "Study Timer",
+  "description": "Offline minimalist study timer, digital wellbeing tracker, calendar, goals, tasks, and custom break chimes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
