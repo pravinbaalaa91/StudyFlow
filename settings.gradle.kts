@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Study Timer"
+rootProject.name = "StudyFlow"
 
 include(":app")

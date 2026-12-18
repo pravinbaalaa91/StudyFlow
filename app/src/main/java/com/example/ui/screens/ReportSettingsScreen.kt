@@ -118,7 +118,7 @@ fun ReportSettingsScreen(
             DeviceFeedback.sendNotification(
                 context,
                 999,
-                "Study Timer Ready",
+                "StudyFlow Ready",
                 "You will receive break and task reminders here."
             )
         } else {

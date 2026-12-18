@@ -170,7 +170,7 @@ fun TimerScreen(
                         color = p.textMuted
                     )
                     Text(
-                        text = "Study Timer",
+                        text = "StudyFlow",
                         fontFamily = InterFontFamily,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
