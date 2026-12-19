@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -7,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,11 +36,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +70,8 @@ import com.example.ui.theme.LocalStudyPalette
 import com.example.ui.theme.parseHexColor
 import com.example.viewmodel.StatsViewMode
 import com.example.viewmodel.StudyUiState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -71,6 +80,8 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+private const val PAGER_CENTER = 1200
+
 private data class SubjectTotal(val subject: SubjectEntity, val seconds: Long)
 private data class DayBarItem(val dateKey: String, val shortLabel: String, val fullLabel: String, val seconds: Long)
 
@@ -78,7 +89,9 @@ private data class DayBarItem(val dateKey: String, val shortLabel: String, val f
 fun WellbeingScreen(
     state: StudyUiState,
     onSetStatsView: (StatsViewMode) -> Unit,
-    onShiftWeek: (Int) -> Unit,
+    onSetWeekOffset: (Int) -> Unit,
+    onSetMonthOffset: (Int) -> Unit,
+    onJumpToday: () -> Unit,
     onSelectStatsDate: (String) -> Unit
 ) {
     val p = LocalStudyPalette.current
@@ -90,30 +103,49 @@ fun WellbeingScreen(
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header + View Switcher
+        // Header + Today button
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "DIGITAL WELLBEING",
-                        fontFamily = InterFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.8.sp,
-                        color = p.textMuted
-                    )
-                    Text(
-                        text = "Study Activity",
-                        fontFamily = InterFontFamily,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.textPrimary
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "DIGITAL WELLBEING",
+                            fontFamily = InterFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.8.sp,
+                            color = p.textMuted
+                        )
+                        Text(
+                            text = "Study Activity",
+                            fontFamily = InterFontFamily,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textPrimary
+                        )
+                    }
+                    Surface(
+                        onClick = onJumpToday,
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.card,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier.testTag("wellbeing_today_btn")
+                    ) {
+                        Text(
+                            text = "Today",
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = p.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                 }
+
                 SegmentedTabBar(
                     items = StatsViewMode.entries,
                     selected = state.statsView,
@@ -133,13 +165,18 @@ fun WellbeingScreen(
             item {
                 DailyStatsSection(
                     state = state,
-                    onShiftWeek = onShiftWeek,
+                    onSetWeekOffset = onSetWeekOffset,
                     onSelectStatsDate = onSelectStatsDate
                 )
             }
         } else {
             item {
-                AggregateStatsSection(state = state, mode = state.statsView)
+                AggregateStatsSection(
+                    state = state,
+                    mode = state.statsView,
+                    onSetWeekOffset = onSetWeekOffset,
+                    onSetMonthOffset = onSetMonthOffset
+                )
             }
         }
     }
@@ -148,17 +185,18 @@ fun WellbeingScreen(
 @Composable
 private fun DailyStatsSection(
     state: StudyUiState,
-    onShiftWeek: (Int) -> Unit,
+    onSetWeekOffset: (Int) -> Unit,
     onSelectStatsDate: (String) -> Unit
 ) {
     val p = LocalStudyPalette.current
+    val scope = rememberCoroutineScope()
     val todayKey = state.currentDayKey
     val selDate = state.selectedStatsDate
-    val totalSec = remember(state.sessions, selDate) { state.totalSecForDate(selDate) }
+    val totalSec = remember(state.sessionSecByDate, selDate) { state.totalSecForDate(selDate) }
     val dateLabel = if (selDate == todayKey) "Today" else DateTimeUtils.formatShortWeekdayDate(selDate)
 
     // 7-day average
-    val avg7 = remember(state.sessions, todayKey) {
+    val avg7 = remember(state.sessionSecByDate, todayKey) {
         val base = DateTimeUtils.parseDateKey(todayKey)
         var sum = 0L
         for (i in 0 until 7) {
@@ -174,24 +212,33 @@ private fun DailyStatsSection(
     var inspectedSubjectId by remember(selDate) { mutableStateOf<String?>(null) }
     val inspectedItem = breakdown.find { it.subject.id == inspectedSubjectId }
 
-    // Week bar items
+    val pagerState = rememberPagerState(
+        initialPage = PAGER_CENTER + state.statsWeekOffset,
+        pageCount = { PAGER_CENTER * 2 + 1 }
+    )
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                onSetWeekOffset(page - PAGER_CENTER)
+            }
+    }
+    LaunchedEffect(state.statsWeekOffset, state.statsTodayTick) {
+        val target = PAGER_CENTER + state.statsWeekOffset
+        if (pagerState.currentPage != target) {
+            pagerState.scrollToPage(target)
+        }
+    }
+
+    // Active week bar items
     val monday = remember(state.statsWeekOffset, todayKey) {
         DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), state.statsWeekOffset)
     }
     val sunday = remember(monday) {
         (monday.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
     }
-    val weekDays = remember(monday, state.sessions) {
-        (0 until 7).map { i ->
-            val c = (monday.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, i) }
-            val key = DateTimeUtils.formatDateKey(c)
-            DayBarItem(
-                dateKey = key,
-                shortLabel = DateTimeUtils.formatShortDayName(c),
-                fullLabel = "${DateTimeUtils.formatShortDayName(c)}, ${DateTimeUtils.formatShortMonthDay(c)}",
-                seconds = state.totalSecForDate(key)
-            )
-        }
+    val weekDays = remember(monday, state.sessionSecByDate) {
+        buildWeekDays(monday, state)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -299,7 +346,14 @@ private fun DailyStatsSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        onClick = { onShiftWeek(-1) },
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    (pagerState.currentPage - 1).coerceAtLeast(0),
+                                    animationSpec = tween(160)
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
                         color = p.bg,
                         border = BorderStroke(1.dp, p.border),
@@ -331,7 +385,14 @@ private fun DailyStatsSection(
                         )
                     }
                     Surface(
-                        onClick = { onShiftWeek(1) },
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    (pagerState.currentPage + 1).coerceAtMost(PAGER_CENTER * 2),
+                                    animationSpec = tween(160)
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
                         color = p.bg,
                         border = BorderStroke(1.dp, p.border),
@@ -350,16 +411,32 @@ private fun DailyStatsSection(
 
                 Spacer(Modifier.height(10.dp))
 
-                VerticalBarChart(
-                    days = weekDays,
-                    selectedIndex = weekDays.indexOfFirst { it.dateKey == selDate }.coerceAtLeast(0),
-                    dashedLineSec = (state.settings.dailyGoalMin.coerceAtLeast(1) * 60L),
-                    isWeeklyOrDaily7 = true,
-                    onSelectIndex = { idx -> onSelectStatsDate(weekDays[idx].dateKey) }
-                )
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("wellbeing_daily_bar_pager")
+                ) { page ->
+                    val pageOffset = page - PAGER_CENTER
+                    val pageDays = remember(pageOffset, state.sessionSecByDate, todayKey) {
+                        if (pageOffset == state.statsWeekOffset) weekDays
+                        else buildWeekDays(
+                            DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), pageOffset),
+                            state
+                        )
+                    }
+                    VerticalBarChart(
+                        days = pageDays,
+                        selectedIndex = pageDays.indexOfFirst { it.dateKey == selDate }.coerceAtLeast(0),
+                        dashedLineSec = (state.settings.dailyGoalMin.coerceAtLeast(1) * 60L),
+                        isWeeklyOrDaily7 = true,
+                        onSelectIndex = { idx -> onSelectStatsDate(pageDays[idx].dateKey) }
+                    )
+                }
 
                 Text(
-                    text = "Tap any day bar to inspect its time & breakdown",
+                    text = "Tap any bar to inspect • Slide chart for prev/next week",
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = p.textSubtle,
@@ -452,49 +529,68 @@ private fun DailyStatsSection(
 @Composable
 private fun AggregateStatsSection(
     state: StudyUiState,
-    mode: StatsViewMode
+    mode: StatsViewMode,
+    onSetWeekOffset: (Int) -> Unit,
+    onSetMonthOffset: (Int) -> Unit
 ) {
     val p = LocalStudyPalette.current
-    val now = Calendar.getInstance()
-    val days = remember(state.sessions, mode, state.currentDayKey) {
-        if (mode == StatsViewMode.WEEKLY) {
-            val mon = DateTimeUtils.getMondayOfWeek(now, 0)
-            (0 until 7).map { i ->
-                val c = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, i) }
-                val key = DateTimeUtils.formatDateKey(c)
-                DayBarItem(
-                    dateKey = key,
-                    shortLabel = DateTimeUtils.formatShortDayName(c),
-                    fullLabel = "${DateTimeUtils.formatShortDayName(c)}, ${DateTimeUtils.formatShortMonthDay(c)}",
-                    seconds = state.totalSecForDate(key)
-                )
-            }
-        } else {
-            val y = now.get(Calendar.YEAR)
-            val m = now.get(Calendar.MONTH)
-            val daysInMonth = now.getActualMaximum(Calendar.DAY_OF_MONTH)
-            (1..daysInMonth).map { day ->
-                val c = Calendar.getInstance().apply { set(y, m, day, 0, 0, 0) }
-                val key = DateTimeUtils.formatDateKey(c)
-                DayBarItem(
-                    dateKey = key,
-                    shortLabel = day.toString(),
-                    fullLabel = DateTimeUtils.formatShortMonthDay(c),
-                    seconds = state.totalSecForDate(key)
-                )
-            }
+    val scope = rememberCoroutineScope()
+    val todayKey = state.currentDayKey
+    val currentOffset = if (mode == StatsViewMode.WEEKLY) state.statsWeekOffset else state.statsMonthOffset
+
+    val pagerState = rememberPagerState(
+        initialPage = PAGER_CENTER + currentOffset,
+        pageCount = { PAGER_CENTER * 2 + 1 }
+    )
+    LaunchedEffect(mode) {
+        val target = PAGER_CENTER + (if (mode == StatsViewMode.WEEKLY) state.statsWeekOffset else state.statsMonthOffset)
+        if (pagerState.currentPage != target) {
+            pagerState.scrollToPage(target)
         }
     }
-    val periodLabel = if (mode == StatsViewMode.WEEKLY) "THIS WEEK" else DateTimeUtils.formatMonthYear(now).uppercase()
+    LaunchedEffect(pagerState, mode) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                val off = page - PAGER_CENTER
+                if (mode == StatsViewMode.WEEKLY) onSetWeekOffset(off) else onSetMonthOffset(off)
+            }
+    }
+    LaunchedEffect(currentOffset, state.statsTodayTick) {
+        val target = PAGER_CENTER + currentOffset
+        if (pagerState.currentPage != target) {
+            pagerState.scrollToPage(target)
+        }
+    }
+
+    val days = remember(state.sessionSecByDate, mode, currentOffset, todayKey) {
+        buildAggregateDays(mode, currentOffset, state)
+    }
+    val periodLabel = remember(mode, currentOffset, todayKey) {
+        if (mode == StatsViewMode.WEEKLY) {
+            if (currentOffset == 0) "THIS WEEK"
+            else {
+                val mon = DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), currentOffset)
+                val sun = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
+                "${DateTimeUtils.formatShortMonthDay(mon)} – ${DateTimeUtils.formatShortMonthDay(sun)}".uppercase()
+            }
+        } else {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                add(Calendar.MONTH, currentOffset)
+            }
+            DateTimeUtils.formatMonthYear(cal).uppercase()
+        }
+    }
     val totalSec = remember(days) { days.sumOf { it.seconds } }
     val avgSec = if (days.isNotEmpty()) totalSec / days.size else 0L
     val breakdown = remember(state.sessions, state.subjects, days) {
         computeSubjectTotals(state, days.map { it.dateKey }.toSet())
     }
 
-    var selectedIdx by remember(mode) {
+    var selectedIdx by remember(mode, currentOffset, state.statsTodayTick) {
         mutableIntStateOf(
-            days.indexOfFirst { it.dateKey == state.currentDayKey }.coerceAtLeast(0)
+            days.indexOfFirst { it.dateKey == todayKey }.coerceAtLeast(0)
         )
     }
     val safeIdx = selectedIdx.coerceIn(0, (days.size - 1).coerceAtLeast(0))
@@ -558,26 +654,121 @@ private fun AggregateStatsSection(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
 
-            Box(
+            // Period Arrow Navigation Row (synchronized with swipe pager)
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                VerticalBarChart(
-                    days = days,
-                    selectedIndex = safeIdx,
-                    dashedLineSec = avgSec,
-                    isWeeklyOrDaily7 = mode == StatsViewMode.WEEKLY,
-                    onSelectIndex = { selectedIdx = it },
-                    modifier = if (mode == StatsViewMode.WEEKLY) {
-                        Modifier.widthIn(max = 340.dp)
-                    } else Modifier.fillMaxWidth()
+                Surface(
+                    onClick = {
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                (pagerState.currentPage - 1).coerceAtLeast(0),
+                                animationSpec = tween(160)
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = p.bg,
+                    border = BorderStroke(1.dp, p.border),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                            contentDescription = if (mode == StatsViewMode.WEEKLY) "Previous week" else "Previous month",
+                            tint = p.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = if (mode == StatsViewMode.WEEKLY) {
+                        val mon = DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), currentOffset)
+                        val sun = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
+                        "${DateTimeUtils.formatShortMonthDay(mon)} – ${DateTimeUtils.formatShortMonthDay(sun)}"
+                    } else {
+                        val cal = Calendar.getInstance().apply {
+                            set(Calendar.DAY_OF_MONTH, 1)
+                            add(Calendar.MONTH, currentOffset)
+                        }
+                        DateTimeUtils.formatMonthYear(cal)
+                    },
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = p.textSecondary
                 )
+                Surface(
+                    onClick = {
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                (pagerState.currentPage + 1).coerceAtMost(PAGER_CENTER * 2),
+                                animationSpec = tween(160)
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = p.bg,
+                    border = BorderStroke(1.dp, p.border),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = if (mode == StatsViewMode.WEEKLY) "Next week" else "Next month",
+                            tint = p.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("wellbeing_aggregate_bar_pager")
+            ) { page ->
+                val pageOffset = page - PAGER_CENTER
+                val pageDays = remember(pageOffset, mode, state.sessionSecByDate, todayKey) {
+                    if (pageOffset == currentOffset) days
+                    else buildAggregateDays(mode, pageOffset, state)
+                }
+                val pageTotal = remember(pageDays) { pageDays.sumOf { it.seconds } }
+                val pageAvg = if (pageDays.isNotEmpty()) pageTotal / pageDays.size else 0L
+                val pageSelIdx = if (pageOffset == currentOffset) safeIdx else {
+                    pageDays.indexOfFirst { it.dateKey == todayKey }.coerceAtLeast(0)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    VerticalBarChart(
+                        days = pageDays,
+                        selectedIndex = pageSelIdx,
+                        dashedLineSec = pageAvg,
+                        isWeeklyOrDaily7 = mode == StatsViewMode.WEEKLY,
+                        onSelectIndex = { selectedIdx = it },
+                        modifier = if (mode == StatsViewMode.WEEKLY) {
+                            Modifier.widthIn(max = 340.dp)
+                        } else Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             Text(
-                text = "Tap any bar to see its exact study time",
+                text = if (mode == StatsViewMode.WEEKLY) {
+                    "Tap any bar to inspect • Slide chart for prev/next week"
+                } else {
+                    "Tap any bar to inspect • Slide chart for prev/next month"
+                },
                 fontFamily = InterFontFamily,
                 fontSize = 11.sp,
                 color = p.textSubtle,
@@ -598,6 +789,43 @@ private fun AggregateStatsSection(
             )
             Spacer(Modifier.height(12.dp))
             SubjectBreakdownList(breakdown = breakdown, totalSec = totalSec)
+        }
+    }
+}
+
+private fun buildWeekDays(monday: Calendar, state: StudyUiState): List<DayBarItem> =
+    (0 until 7).map { i ->
+        val c = (monday.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, i) }
+        val key = DateTimeUtils.formatDateKey(c)
+        DayBarItem(
+            dateKey = key,
+            shortLabel = DateTimeUtils.formatShortDayName(c),
+            fullLabel = "${DateTimeUtils.formatShortDayName(c)}, ${DateTimeUtils.formatShortMonthDay(c)}",
+            seconds = state.totalSecForDate(key)
+        )
+    }
+
+private fun buildAggregateDays(mode: StatsViewMode, offset: Int, state: StudyUiState): List<DayBarItem> {
+    return if (mode == StatsViewMode.WEEKLY) {
+        val mon = DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), offset)
+        buildWeekDays(mon, state)
+    } else {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            add(Calendar.MONTH, offset)
+        }
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH)
+        val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        (1..daysInMonth).map { day ->
+            val c = Calendar.getInstance().apply { set(y, m, day, 0, 0, 0) }
+            val key = DateTimeUtils.formatDateKey(c)
+            DayBarItem(
+                dateKey = key,
+                shortLabel = day.toString(),
+                fullLabel = DateTimeUtils.formatShortMonthDay(c),
+                seconds = state.totalSecForDate(key)
+            )
         }
     }
 }
@@ -813,7 +1041,10 @@ private fun VerticalBarChart(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clickable { onSelectIndex(idx) },
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectIndex(idx) },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom
                     ) {

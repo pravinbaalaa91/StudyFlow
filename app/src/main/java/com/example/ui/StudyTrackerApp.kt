@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,6 +88,13 @@ private data class ConfirmAction(
 fun StudyTrackerApp(viewModel: StudyViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = LocalStudyPalette.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val selectTabAndClearFocus: (AppTab) -> Unit = { tab ->
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        viewModel.selectTab(tab)
+    }
 
     // Modal state holders
     var showSubjectModal by remember { mutableStateOf(false) }
@@ -120,6 +130,7 @@ fun StudyTrackerApp(viewModel: StudyViewModel) {
                     when (state.activeTab) {
                         AppTab.TIMER -> TimerScreen(
                             state = state,
+                            timerClockFlow = viewModel.timerClock,
                             onToggleTimer = viewModel::toggleTimer,
                             onResetTimer = {
                                 confirmAction = ConfirmAction(
@@ -165,7 +176,9 @@ fun StudyTrackerApp(viewModel: StudyViewModel) {
                         AppTab.STATS -> WellbeingScreen(
                             state = state,
                             onSetStatsView = viewModel::setStatsView,
-                            onShiftWeek = viewModel::shiftStatsWeek,
+                            onSetWeekOffset = viewModel::setStatsWeekOffset,
+                            onSetMonthOffset = viewModel::setStatsMonthOffset,
+                            onJumpToday = viewModel::jumpStatsToToday,
                             onSelectStatsDate = viewModel::selectStatsDate
                         )
 
@@ -199,7 +212,7 @@ fun StudyTrackerApp(viewModel: StudyViewModel) {
                                     onConfirm = { viewModel.deleteTask(id) }
                                 )
                             },
-                            onJournalChanged = viewModel::updateJournalEntry
+                            onSaveJournal = viewModel::saveJournalEntry
                         )
 
                         AppTab.GOALS_TASKS -> GoalsTasksScreen(
@@ -291,7 +304,7 @@ fun StudyTrackerApp(viewModel: StudyViewModel) {
                 StudyNavRail(
                     selected = state.activeTab,
                     focusDimmed = state.focusMode && state.activeTab == AppTab.TIMER,
-                    onSelect = viewModel::selectTab
+                    onSelect = selectTabAndClearFocus
                 )
                 mainContent(Modifier.weight(1f).fillMaxHeight())
             }
@@ -306,7 +319,7 @@ fun StudyTrackerApp(viewModel: StudyViewModel) {
                 StudyBottomNavBar(
                     selected = state.activeTab,
                     focusDimmed = state.focusMode && state.activeTab == AppTab.TIMER,
-                    onSelect = viewModel::selectTab
+                    onSelect = selectTabAndClearFocus
                 )
             }
         }
@@ -457,7 +470,10 @@ private fun StudyBottomNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelect(tab) }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(tab) }
                         .padding(vertical = 8.dp)
                         .testTag("nav_${tab.name.lowercase()}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -509,7 +525,10 @@ private fun StudyNavRail(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (isSel) p.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-                    .clickable { onSelect(tab) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelect(tab) }
                     .padding(vertical = 10.dp)
                     .testTag("rail_${tab.name.lowercase()}"),
                 horizontalAlignment = Alignment.CenterHorizontally

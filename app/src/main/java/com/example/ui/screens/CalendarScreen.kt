@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -39,11 +41,23 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,12 +93,26 @@ fun CalendarScreen(
     onEditTask: (TaskEntity) -> Unit,
     onRescheduleTask: (TaskEntity) -> Unit,
     onDeleteTask: (String) -> Unit,
-    onJournalChanged: (String, String) -> Unit
+    onSaveJournal: (String, String) -> Unit
 ) {
     val p = LocalStudyPalette.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val cursorCal = remember(state.calendarCursorDate) { DateTimeUtils.parseDateKey(state.calendarCursorDate) }
     val selectedDate = state.selectedCalendarDate
     val todayKey = state.currentDayKey
+
+    val savedJournal = state.journals[selectedDate] ?: ""
+    var journalDraft by remember(selectedDate) { mutableStateOf(savedJournal) }
+    var isJournalFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(savedJournal, selectedDate) {
+        if (!isJournalFocused) {
+            journalDraft = savedJournal
+        }
+    }
+
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var journalFieldCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val navTitle = remember(state.calendarView, cursorCal, selectedDate) {
         when (state.calendarView) {
@@ -98,13 +126,44 @@ fun CalendarScreen(
         }
     }
 
-    val dayTasks = remember(state.tasks, selectedDate) {
-        state.tasks.filter { (it.scheduledDate.ifBlank { it.deadline }) == selectedDate }
+    val tasksByDate = remember(state.tasks) {
+        state.tasks.groupBy { it.scheduledDate.ifBlank { it.deadline } }
     }
-    val dayStudySec = remember(state.sessions, selectedDate) {
+    val dayTasks = tasksByDate[selectedDate].orEmpty()
+    val dayStudySec = remember(state.sessionSecByDate, selectedDate) {
         state.totalSecForDate(selectedDate)
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootCoords = it }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (isJournalFocused && event.type == PointerEventType.Press) {
+                            val pos = event.changes.firstOrNull()?.position
+                            val rCoords = rootCoords
+                            val fCoords = journalFieldCoords
+                            val inField = if (
+                                pos != null &&
+                                rCoords != null && rCoords.isAttached &&
+                                fCoords != null && fCoords.isAttached
+                            ) {
+                                rCoords.localBoundingBoxOf(fCoords, clipBounds = false).contains(pos)
+                            } else {
+                                false
+                            }
+                            if (!inField) {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -297,6 +356,7 @@ fun CalendarScreen(
                 when (state.calendarView) {
                     CalendarViewMode.MONTHLY -> MonthlyGrid(
                         state = state,
+                        tasksByDate = tasksByDate,
                         cursorCal = cursorCal,
                         todayKey = todayKey,
                         selectedDate = selectedDate,
@@ -304,6 +364,7 @@ fun CalendarScreen(
                     )
                     CalendarViewMode.WEEKLY -> WeeklyColumns(
                         state = state,
+                        tasksByDate = tasksByDate,
                         cursorCal = cursorCal,
                         todayKey = todayKey,
                         selectedDate = selectedDate,
@@ -392,7 +453,8 @@ fun CalendarScreen(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
                 Spacer(Modifier.height(12.dp))
 
-                // Daily Study Journal (auto-saving)
+                // Daily Study Journal (manual minimalist Save button + clear focus on outside touch)
+                val hasUnsavedChanges = journalDraft != savedJournal
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -416,26 +478,65 @@ fun CalendarScreen(
                             color = p.textSecondary
                         )
                     }
-                    AnimatedVisibility(
-                        visible = state.journalSavedPulse,
-                        enter = fadeIn(),
-                        exit = fadeOut()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Saved",
-                            fontFamily = InterFontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = p.emerald
-                        )
+                        AnimatedVisibility(
+                            visible = state.journalSavedPulse && !hasUnsavedChanges,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(140))
+                        ) {
+                            Text(
+                                text = "Saved",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.emerald
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                onSaveJournal(selectedDate, journalDraft)
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (hasUnsavedChanges) p.accentSoft else p.bg,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasUnsavedChanges) p.accentBorder else p.border
+                            ),
+                            modifier = Modifier.testTag("calendar_journal_save_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Save journal",
+                                    tint = if (hasUnsavedChanges) p.accent else p.textMuted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Save",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (hasUnsavedChanges) p.accent else p.textMuted
+                                )
+                            }
+                        }
                     }
                 }
 
                 Spacer(Modifier.height(8.dp))
 
                 OutlinedTextField(
-                    value = state.journals[selectedDate] ?: "",
-                    onValueChange = { onJournalChanged(selectedDate, it) },
+                    value = journalDraft,
+                    onValueChange = { journalDraft = it },
                     placeholder = {
                         Text(
                             text = "Notes, reflections, or daily summary...",
@@ -458,10 +559,13 @@ fun CalendarScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { journalFieldCoords = it }
+                        .onFocusChanged { isJournalFocused = it.isFocused }
                         .testTag("calendar_journal_input")
                 )
             }
         }
+    }
     }
 }
 
@@ -485,6 +589,7 @@ private fun LegendDot(color: Color, label: String) {
 @Composable
 private fun MonthlyGrid(
     state: StudyUiState,
+    tasksByDate: Map<String, List<TaskEntity>>,
     cursorCal: Calendar,
     todayKey: String,
     selectedDate: String,
@@ -531,7 +636,7 @@ private fun MonthlyGrid(
                         val isSel = key == selectedDate
                         val isToday = key == todayKey
                         val studySec = state.totalSecForDate(key)
-                        val cellTasks = state.tasks.filter { (it.scheduledDate.ifBlank { it.deadline }) == key }
+                        val cellTasks = tasksByDate[key].orEmpty()
 
                         val cellBg = when {
                             isSel -> p.accent.copy(alpha = 0.22f)
@@ -609,6 +714,7 @@ private fun MonthlyGrid(
 @Composable
 private fun WeeklyColumns(
     state: StudyUiState,
+    tasksByDate: Map<String, List<TaskEntity>>,
     cursorCal: Calendar,
     todayKey: String,
     selectedDate: String,
@@ -630,7 +736,7 @@ private fun WeeklyColumns(
             val isSel = key == selectedDate
             val isToday = key == todayKey
             val studySec = state.totalSecForDate(key)
-            val dayTasks = state.tasks.filter { (it.scheduledDate.ifBlank { it.deadline }) == key }
+            val dayTasks = tasksByDate[key].orEmpty()
 
             val bg = when {
                 isSel -> p.accent.copy(alpha = 0.16f)

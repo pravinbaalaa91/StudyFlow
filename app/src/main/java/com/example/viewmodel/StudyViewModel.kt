@@ -49,6 +49,14 @@ data class BreakPopupState(
     val message: String = ""
 )
 
+data class TimerClockState(
+    val timerElapsedFloatSec: Float = 0f,
+    val breakRemainingFloatSec: Float = 0f
+) {
+    val timerElapsedSec: Long get() = timerElapsedFloatSec.toLong().coerceAtLeast(0L)
+    val breakRemainingSec: Long get() = kotlin.math.ceil(breakRemainingFloatSec).toLong().coerceAtLeast(0L)
+}
+
 data class StudyUiState(
     val loaded: Boolean = false,
     val activeTab: AppTab = AppTab.TIMER,
@@ -56,22 +64,23 @@ data class StudyUiState(
     val settings: AppSettings = AppSettings(),
     val subjects: List<SubjectEntity> = emptyList(),
     val sessions: List<StudySessionEntity> = emptyList(),
+    val sessionSecByDate: Map<String, Long> = emptyMap(),
     val goals: List<GoalEntity> = emptyList(),
     val tasks: List<TaskEntity> = emptyList(),
     val journals: Map<String, String> = emptyMap(),
-    // Live Timer state
+    // Live Timer state flags (high-frequency floats live in StudyViewModel.timerClock)
     val timerRunning: Boolean = false,
-    val timerElapsedFloatSec: Float = 0f,
-    // Center-ring Break Countdown state
+    // Center-ring Break Countdown flags
     val breakActive: Boolean = false,
     val breakPaused: Boolean = false,
     val breakTotalSec: Long = 300L,
-    val breakRemainingFloatSec: Float = 0f,
     // Non-blocking Break Reminder popup
     val breakPopup: BreakPopupState = BreakPopupState(),
     // Stats tab view state
     val statsView: StatsViewMode = StatsViewMode.DAILY,
     val statsWeekOffset: Int = 0,
+    val statsMonthOffset: Int = 0,
+    val statsTodayTick: Int = 0,
     val selectedStatsDate: String = DateTimeUtils.formatDateKey(),
     // Calendar tab view state
     val calendarView: CalendarViewMode = CalendarViewMode.MONTHLY,
@@ -86,9 +95,6 @@ data class StudyUiState(
     val currentDayKey: String = DateTimeUtils.formatDateKey(),
     val toast: ToastMessage? = null
 ) {
-    val timerElapsedSec: Long get() = timerElapsedFloatSec.toLong().coerceAtLeast(0L)
-    val breakRemainingSec: Long get() = kotlin.math.ceil(breakRemainingFloatSec).toLong().coerceAtLeast(0L)
-
     val activeSubject: SubjectEntity
         get() = subjects.find { it.id == settings.activeSubjectId }
             ?: subjects.firstOrNull()
@@ -100,7 +106,7 @@ data class StudyUiState(
             ?: SubjectEntity("subj_math", "Mathematics", "#4F7DF3", 0)
 
     fun totalSecForDate(dateKey: String): Long =
-        sessions.filter { it.dateStr == dateKey }.sumOf { it.durationSec }
+        sessionSecByDate[dateKey] ?: 0L
 
     val shouldKeepScreenAwake: Boolean
         get() = settings.keepScreenAwake && (timerRunning || (breakActive && !breakPaused))
@@ -115,6 +121,9 @@ class StudyViewModel(
     private val _uiState = MutableStateFlow(StudyUiState())
     val uiState: StateFlow<StudyUiState> = _uiState.asStateFlow()
 
+    private val _timerClock = MutableStateFlow(TimerClockState())
+    val timerClock: StateFlow<TimerClockState> = _timerClock.asStateFlow()
+
     // High-precision monotonic-like wall timestamps
     private var timerStartWallMs: Long? = null
     private var timerAccumulatedSec: Double = 0.0
@@ -126,7 +135,6 @@ class StudyViewModel(
     private var breakRemainingCacheSec: Double = 0.0
 
     private var tickerJob: Job? = null
-    private var journalSaveJob: Job? = null
     private var journalBadgeJob: Job? = null
     private var toastClearJob: Job? = null
 
@@ -152,7 +160,11 @@ class StudyViewModel(
         }
         viewModelScope.launch {
             repository.sessionsFlow.collect { list ->
-                _uiState.update { it.copy(sessions = list) }
+                val secByDate = HashMap<String, Long>(list.size)
+                for (s in list) {
+                    secByDate[s.dateStr] = (secByDate[s.dateStr] ?: 0L) + s.durationSec
+                }
+                _uiState.update { it.copy(sessions = list, sessionSecByDate = secByDate) }
             }
         }
         viewModelScope.launch {
@@ -196,7 +208,7 @@ class StudyViewModel(
                     val live = s.timerRunning || (s.breakActive && !s.breakPaused)
                     if (!live) break
                     onTickFrame()
-                    delay(33L) // ~30fps smooth ring progress without burning battery
+                    delay(16L) // ~60fps silky-smooth timer ring animation
                 }
             }
         } else if (!needsTick) {
@@ -267,12 +279,10 @@ class StudyViewModel(
             showToast("Break finished! Ready to resume studying?", ToastTone.SUCCESS)
         }
 
-        _uiState.update {
-            it.copy(
-                timerElapsedFloatSec = elapsedFloat.toFloat(),
-                breakRemainingFloatSec = if (it.breakActive) breakRemFloat.toFloat() else 0f
-            )
-        }
+        _timerClock.value = TimerClockState(
+            timerElapsedFloatSec = elapsedFloat.toFloat(),
+            breakRemainingFloatSec = if (_uiState.value.breakActive) breakRemFloat.toFloat() else 0f
+        )
     }
 
     // --- Navigation & Focus Mode ---
@@ -302,12 +312,8 @@ class StudyViewModel(
         } else {
             timerAccumulatedSec = currentElapsedFloat()
             timerStartWallMs = null
-            _uiState.update {
-                it.copy(
-                    timerRunning = false,
-                    timerElapsedFloatSec = timerAccumulatedSec.toFloat()
-                )
-            }
+            _uiState.update { it.copy(timerRunning = false) }
+            _timerClock.update { it.copy(timerElapsedFloatSec = timerAccumulatedSec.toFloat()) }
             triggerHaptic(longArrayOf(0, 12))
             ensureTickerRunning()
         }
@@ -355,7 +361,8 @@ class StudyViewModel(
         timerAccumulatedSec = 0.0
         timerSessionStartedAtMs = null
         lastBreakAlertMilestone = 0L
-        _uiState.update { it.copy(timerRunning = false, timerElapsedFloatSec = 0f) }
+        _uiState.update { it.copy(timerRunning = false) }
+        _timerClock.update { it.copy(timerElapsedFloatSec = 0f) }
         ensureTickerRunning()
     }
 
@@ -397,10 +404,10 @@ class StudyViewModel(
             it.copy(
                 breakActive = true,
                 breakPaused = false,
-                breakTotalSec = totalSec,
-                breakRemainingFloatSec = totalSec.toFloat()
+                breakTotalSec = totalSec
             )
         }
+        _timerClock.update { it.copy(breakRemainingFloatSec = totalSec.toFloat()) }
         ensureTickerRunning()
         showToast("Started ${minutes}-minute break", ToastTone.INFO)
     }
@@ -411,12 +418,8 @@ class StudyViewModel(
         if (!s.breakPaused) {
             breakRemainingCacheSec = currentBreakRemainingFloat()
             breakEndWallMs = null
-            _uiState.update {
-                it.copy(
-                    breakPaused = true,
-                    breakRemainingFloatSec = breakRemainingCacheSec.toFloat()
-                )
-            }
+            _uiState.update { it.copy(breakPaused = true) }
+            _timerClock.update { it.copy(breakRemainingFloatSec = breakRemainingCacheSec.toFloat()) }
         } else {
             breakEndWallMs = System.currentTimeMillis() + (breakRemainingCacheSec * 1000.0).toLong()
             _uiState.update { it.copy(breakPaused = false) }
@@ -437,8 +440,9 @@ class StudyViewModel(
         breakEndWallMs = null
         breakRemainingCacheSec = 0.0
         _uiState.update {
-            it.copy(breakActive = false, breakPaused = false, breakRemainingFloatSec = 0f)
+            it.copy(breakActive = false, breakPaused = false)
         }
+        _timerClock.update { it.copy(breakRemainingFloatSec = 0f) }
         ensureTickerRunning()
         if (wasActive && notify) {
             showToast("Break ended", ToastTone.INFO)
@@ -493,6 +497,7 @@ class StudyViewModel(
 
     // --- Subjects ---
     fun selectSubject(id: String) {
+        _uiState.update { it.copy(settings = it.settings.copy(activeSubjectId = id)) }
         viewModelScope.launch { repository.updateSettings { it.copy(activeSubjectId = id) } }
     }
 
@@ -558,6 +563,14 @@ class StudyViewModel(
     }
 
     fun deleteSession(id: String) {
+        _uiState.update { s ->
+            val filtered = s.sessions.filterNot { it.id == id }
+            val secByDate = HashMap<String, Long>(filtered.size)
+            for (sess in filtered) {
+                secByDate[sess.dateStr] = (secByDate[sess.dateStr] ?: 0L) + sess.durationSec
+            }
+            s.copy(sessions = filtered, sessionSecByDate = secByDate)
+        }
         viewModelScope.launch { repository.deleteSession(id) }
         showToast("Session deleted", ToastTone.INFO)
     }
@@ -568,10 +581,43 @@ class StudyViewModel(
     }
 
     fun shiftStatsWeek(delta: Int) {
+        setStatsWeekOffset(_uiState.value.statsWeekOffset + delta)
+    }
+
+    fun setStatsWeekOffset(offset: Int) {
         _uiState.update { s ->
-            val nextOffset = s.statsWeekOffset + delta
-            val mon = DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), nextOffset)
-            s.copy(statsWeekOffset = nextOffset, selectedStatsDate = DateTimeUtils.formatDateKey(mon))
+            if (s.statsWeekOffset == offset) s
+            else {
+                val today = s.currentDayKey
+                val mon = DateTimeUtils.getMondayOfWeek(Calendar.getInstance(), offset)
+                val sun = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
+                val monKey = DateTimeUtils.formatDateKey(mon)
+                val sunKey = DateTimeUtils.formatDateKey(sun)
+                val nextSel = if (offset == 0 && today in monKey..sunKey) today else monKey
+                s.copy(statsWeekOffset = offset, selectedStatsDate = nextSel)
+            }
+        }
+    }
+
+    fun shiftStatsMonth(delta: Int) {
+        setStatsMonthOffset(_uiState.value.statsMonthOffset + delta)
+    }
+
+    fun setStatsMonthOffset(offset: Int) {
+        _uiState.update { s ->
+            if (s.statsMonthOffset == offset) s else s.copy(statsMonthOffset = offset)
+        }
+    }
+
+    fun jumpStatsToToday() {
+        val today = DateTimeUtils.formatDateKey()
+        _uiState.update {
+            it.copy(
+                statsWeekOffset = 0,
+                statsMonthOffset = 0,
+                selectedStatsDate = today,
+                statsTodayTick = it.statsTodayTick + 1
+            )
         }
     }
 
@@ -624,23 +670,20 @@ class StudyViewModel(
         _uiState.update { it.copy(selectedCalendarDate = dateKey, calendarCursorDate = dateKey) }
     }
 
-    fun updateJournalEntry(dateStr: String, content: String) {
-        // Optimistic state update so TextField never drops keystrokes
+    fun saveJournalEntry(dateStr: String, content: String) {
         _uiState.update { s ->
             val updated = s.journals.toMutableMap()
             if (content.isBlank()) updated.remove(dateStr) else updated[dateStr] = content
-            s.copy(journals = updated)
+            s.copy(journals = updated, journalSavedPulse = true)
         }
-        journalSaveJob?.cancel()
-        journalSaveJob = viewModelScope.launch {
-            delay(350L)
+        triggerHaptic(longArrayOf(0, 12))
+        viewModelScope.launch {
             repository.saveJournal(dateStr, content)
-            _uiState.update { it.copy(journalSavedPulse = true) }
-            journalBadgeJob?.cancel()
-            journalBadgeJob = launch {
-                delay(1400L)
-                _uiState.update { it.copy(journalSavedPulse = false) }
-            }
+        }
+        journalBadgeJob?.cancel()
+        journalBadgeJob = viewModelScope.launch {
+            delay(1400L)
+            _uiState.update { it.copy(journalSavedPulse = false) }
         }
     }
 
@@ -686,12 +729,17 @@ class StudyViewModel(
 
     fun setGoalStatus(goalId: String, status: String) {
         val goal = _uiState.value.goals.find { it.id == goalId } ?: return
-        viewModelScope.launch { repository.saveGoal(goal.copy(status = status), isNew = false) }
+        val updated = goal.copy(status = status)
+        _uiState.update { s ->
+            s.copy(goals = s.goals.map { if (it.id == goalId) updated else it })
+        }
+        viewModelScope.launch { repository.saveGoal(updated, isNew = false) }
         if (status == "completed") playChime("goal")
         showToast("Goal marked $status", ToastTone.SUCCESS)
     }
 
     fun deleteGoal(goalId: String) {
+        _uiState.update { s -> s.copy(goals = s.goals.filterNot { it.id == goalId }) }
         viewModelScope.launch { repository.deleteGoal(goalId) }
         showToast("Goal deleted", ToastTone.INFO)
     }
@@ -747,18 +795,26 @@ class StudyViewModel(
             showToast("Task completed!", ToastTone.SUCCESS)
             task.copy(status = "completed", completedAt = System.currentTimeMillis())
         }
+        _uiState.update { s ->
+            s.copy(tasks = s.tasks.map { if (it.id == taskId) updated else it })
+        }
         viewModelScope.launch { repository.saveTask(updated, isNew = false) }
     }
 
     fun rescheduleTask(taskId: String, scheduledDate: String, deadline: String) {
         val task = _uiState.value.tasks.find { it.id == taskId } ?: return
+        val updated = task.copy(scheduledDate = scheduledDate, deadline = deadline)
+        _uiState.update { s ->
+            s.copy(tasks = s.tasks.map { if (it.id == taskId) updated else it })
+        }
         viewModelScope.launch {
-            repository.saveTask(task.copy(scheduledDate = scheduledDate, deadline = deadline), isNew = false)
+            repository.saveTask(updated, isNew = false)
         }
         showToast("Task rescheduled", ToastTone.SUCCESS)
     }
 
     fun deleteTask(taskId: String) {
+        _uiState.update { s -> s.copy(tasks = s.tasks.filterNot { it.id == taskId }) }
         viewModelScope.launch { repository.deleteTask(taskId) }
         showToast("Task deleted", ToastTone.INFO)
     }
@@ -788,6 +844,7 @@ class StudyViewModel(
 
     // --- Report & Settings ---
     fun selectTheme(themeId: String) {
+        _uiState.update { it.copy(settings = it.settings.copy(themeId = themeId)) }
         viewModelScope.launch { repository.updateSettings { it.copy(themeId = themeId) } }
         val name = com.example.ui.theme.StudyThemes.byId(themeId).name
         showToast("Theme switched to $name", ToastTone.SUCCESS)
@@ -795,6 +852,7 @@ class StudyViewModel(
 
     fun toggleBreakReminderEnabled() {
         val next = !_uiState.value.settings.breakReminderEnabled
+        _uiState.update { it.copy(settings = it.settings.copy(breakReminderEnabled = next)) }
         viewModelScope.launch { repository.updateSettings { it.copy(breakReminderEnabled = next) } }
         showToast("Break reminder ${if (next) "enabled" else "disabled"}", ToastTone.INFO)
     }
@@ -802,6 +860,7 @@ class StudyViewModel(
     fun setBreakInterval(mins: Int) {
         val clamped = mins.coerceIn(1, 300)
         lastBreakAlertMilestone = currentElapsedFloat().toLong() / (clamped * 60L)
+        _uiState.update { it.copy(settings = it.settings.copy(breakIntervalMin = clamped)) }
         viewModelScope.launch { repository.updateSettings { it.copy(breakIntervalMin = clamped) } }
         showToast("Break reminder set to every ${clamped}m", ToastTone.SUCCESS)
     }
@@ -815,6 +874,9 @@ class StudyViewModel(
         }
         val updated = (current + valMin).distinct().sorted().take(StudyConstants.MAX_BREAK_SNIPPETS)
         lastBreakAlertMilestone = currentElapsedFloat().toLong() / (valMin * 60L)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(breakIntervalPresets = updated, breakIntervalMin = valMin))
+        }
         viewModelScope.launch {
             repository.updateSettings { it.copy(breakIntervalPresets = updated, breakIntervalMin = valMin) }
         }
@@ -827,6 +889,9 @@ class StudyViewModel(
         val updated = current.filter { it != mins }
         val nextActive = if (_uiState.value.settings.breakIntervalMin == mins) updated.first() else _uiState.value.settings.breakIntervalMin
         lastBreakAlertMilestone = currentElapsedFloat().toLong() / (nextActive * 60L)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(breakIntervalPresets = updated, breakIntervalMin = nextActive))
+        }
         viewModelScope.launch {
             repository.updateSettings { it.copy(breakIntervalPresets = updated, breakIntervalMin = nextActive) }
         }
@@ -835,6 +900,7 @@ class StudyViewModel(
 
     fun setBreakDuration(mins: Int) {
         val clamped = mins.coerceIn(1, 300)
+        _uiState.update { it.copy(settings = it.settings.copy(breakDurationMin = clamped)) }
         viewModelScope.launch { repository.updateSettings { it.copy(breakDurationMin = clamped) } }
         showToast("Suggested break length set to ${clamped}m", ToastTone.SUCCESS)
     }
@@ -847,6 +913,9 @@ class StudyViewModel(
             return
         }
         val updated = (current + valMin).distinct().sorted().take(StudyConstants.MAX_BREAK_SNIPPETS)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(breakDurationPresets = updated, breakDurationMin = valMin))
+        }
         viewModelScope.launch {
             repository.updateSettings { it.copy(breakDurationPresets = updated, breakDurationMin = valMin) }
         }
@@ -858,6 +927,9 @@ class StudyViewModel(
         if (current.size <= 1) return
         val updated = current.filter { it != mins }
         val nextActive = if (_uiState.value.settings.breakDurationMin == mins) updated.first() else _uiState.value.settings.breakDurationMin
+        _uiState.update {
+            it.copy(settings = it.settings.copy(breakDurationPresets = updated, breakDurationMin = nextActive))
+        }
         viewModelScope.launch {
             repository.updateSettings { it.copy(breakDurationPresets = updated, breakDurationMin = nextActive) }
         }
@@ -866,21 +938,33 @@ class StudyViewModel(
 
     fun toggleKeepScreenAwake() {
         val next = !_uiState.value.settings.keepScreenAwake
+        _uiState.update { it.copy(settings = it.settings.copy(keepScreenAwake = next)) }
         viewModelScope.launch { repository.updateSettings { it.copy(keepScreenAwake = next) } }
     }
 
     fun toggleHaptics() {
         val next = !_uiState.value.settings.hapticsEnabled
+        _uiState.update { it.copy(settings = it.settings.copy(hapticsEnabled = next)) }
         viewModelScope.launch { repository.updateSettings { it.copy(hapticsEnabled = next) } }
         if (next) DeviceFeedback.vibrate(getApplication(), longArrayOf(0, 18))
     }
 
     fun toggleSoundEnabled() {
         val next = !_uiState.value.settings.soundEnabled
+        _uiState.update { it.copy(settings = it.settings.copy(soundEnabled = next)) }
         viewModelScope.launch { repository.updateSettings { it.copy(soundEnabled = next) } }
     }
 
     fun setSoundChoice(eventKey: String, presetId: String) {
+        _uiState.update { s ->
+            s.copy(
+                settings = when (eventKey) {
+                    "break" -> s.settings.copy(breakSound = presetId)
+                    "goal" -> s.settings.copy(goalSound = presetId)
+                    else -> s.settings.copy(taskSound = presetId)
+                }
+            )
+        }
         viewModelScope.launch {
             repository.updateSettings {
                 when (eventKey) {

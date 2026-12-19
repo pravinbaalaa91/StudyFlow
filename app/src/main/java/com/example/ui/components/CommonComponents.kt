@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,7 +89,7 @@ fun StudySwitch(
     val p = LocalStudyPalette.current
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 22.dp else 2.dp,
-        animationSpec = tween(180),
+        animationSpec = tween(100),
         label = "thumbOffset"
     )
     Box(
@@ -142,7 +144,10 @@ fun <T> SegmentedTabBar(
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (isSel) p.accent else Color.Transparent)
-                    .clickable { onSelect(item) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelect(item) }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -170,8 +175,8 @@ fun BreakReminderPopup(
     val p = LocalStudyPalette.current
     AnimatedVisibility(
         visible = state.visible,
-        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+        enter = slideInVertically(animationSpec = tween(140), initialOffsetY = { -it }) + fadeIn(tween(120)),
+        exit = slideOutVertically(animationSpec = tween(120), targetOffsetY = { -it }) + fadeOut(tween(100)),
         modifier = modifier
     ) {
         Column(
@@ -276,8 +281,8 @@ fun ToastBanner(
     val p = LocalStudyPalette.current
     AnimatedVisibility(
         visible = toast != null,
-        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(200)),
-        exit = fadeOut(tween(200)),
+        enter = slideInVertically(animationSpec = tween(120), initialOffsetY = { it / 2 }) + fadeIn(tween(110)),
+        exit = fadeOut(tween(110)),
         modifier = modifier
     ) {
         if (toast != null) {
